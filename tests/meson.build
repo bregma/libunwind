@@ -225,6 +225,16 @@ if not unw_remote_only
     test(_exe.name(), _exe, env: _env)
 
     _exe = executable(
+        'test-dwarf-leb128',
+        'test-dwarf-leb128.c',
+        include_directories: _inc,
+        link_with: libunwind_internal_local_lib,
+        dependencies: [libc_deps],
+        override_options: _opts,
+    )
+    test(_exe.name(), _exe, env: _env)
+
+    _exe = executable(
         'test-debuglink',
         'test-debuglink.c',
         link_with: libunwind_lib,
@@ -243,6 +253,18 @@ if not unw_remote_only
         )
     endif
 
+    if target_machine.cpu_family() != 'ia64'
+        _exe = executable(
+            'test-dwarf-encoded-pointer',
+            'test-dwarf-encoded-pointer.c',
+            link_with: libunwind_internal_local_lib,
+            include_directories: _inc,
+            dependencies: [libc_deps],
+            override_options: _opts,
+        )
+        test(_exe.name(), _exe, env: _env)
+    endif
+
     # x86_64 and s390x only validate memory addresses while unwinding when
     # conservative checks are enabled, so the test can only pass there in that
     # configuration.  Every other arch validates unconditionally.
@@ -256,6 +278,16 @@ if not unw_remote_only
             link_with: [libunwind_generic_lib, libunwind_lib],
             include_directories: _inc,
             dependencies: [libc_deps],
+            override_options: _opts,
+        )
+        test(_exe.name(), _exe, env: _env)
+
+        _exe = executable(
+            'Ltest-mem-validate-fd-leak',
+            'Ltest-mem-validate-fd-leak.c',
+            link_with: libunwind_lib,
+            include_directories: _inc,
+            dependencies: [libc_deps, threads_dep],
             override_options: _opts,
         )
         test(_exe.name(), _exe, env: _env)
@@ -605,6 +637,26 @@ if not unw_remote_only
             override_options: _opts,
         )
         test(_exe.name(), _exe, env: _env)
+
+        _exe = executable(
+            'test-elf32-find-section',
+            'test-elf32-find-section.c',
+            link_with: libunwind_internal_local_lib,
+            include_directories: _inc,
+            dependencies: [libc_deps],
+            override_options: _opts,
+        )
+        test(_exe.name(), _exe, env: _env)
+
+        _exe = executable(
+            'test-elf32-dynamic-symtab',
+            'test-elf32-dynamic-symtab.c',
+            link_with: libunwind_internal_local_lib,
+            include_directories: _inc,
+            dependencies: [libc_deps],
+            override_options: _opts,
+        )
+        test(_exe.name(), _exe, env: _env)
     elif target_machine.cpu_family() in [
         'aarch64',
         'alpha',
@@ -618,6 +670,26 @@ if not unw_remote_only
             'test-elf64-gnu-hash',
             'test-elf64-gnu-hash.c',
             link_with: libunwind_internal_lib,
+            include_directories: _inc,
+            dependencies: [libc_deps],
+            override_options: _opts,
+        )
+        test(_exe.name(), _exe, env: _env)
+
+        _exe = executable(
+            'test-elf64-find-section',
+            'test-elf64-find-section.c',
+            link_with: libunwind_internal_local_lib,
+            include_directories: _inc,
+            dependencies: [libc_deps],
+            override_options: _opts,
+        )
+        test(_exe.name(), _exe, env: _env)
+
+        _exe = executable(
+            'test-elf64-dynamic-symtab',
+            'test-elf64-dynamic-symtab.c',
+            link_with: libunwind_internal_local_lib,
             include_directories: _inc,
             dependencies: [libc_deps],
             override_options: _opts,
@@ -674,6 +746,18 @@ if not unw_remote_only
             'x64-unwind-badjmp-signal-frame',
             'x64-unwind-badjmp-signal-frame.c',
             link_with: [libunwind_generic_lib, libunwind_lib],
+            include_directories: _inc,
+            dependencies: [libc_deps],
+            override_options: _opts,
+        )
+        test(_exe.name(), _exe, env: _env)
+
+        _exe = executable(
+            'x64-test-rbp-fallback',
+            'x64-test-rbp-fallback.c',
+            'x64-test-rbp-fallback-asm.S',
+            c_args: ['-DUNW_LOCAL_ONLY'],
+            link_with: libunwind_lib,
             include_directories: _inc,
             dependencies: [libc_deps],
             override_options: _opts,

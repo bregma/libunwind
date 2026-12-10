@@ -91,7 +91,8 @@ if ARCH_PPC64
  check_PROGRAMS_arch += ppc64-test-altivec ppc64-test-plt
 else  #!ARCH_PPC64
 if ARCH_X86_64
- check_PROGRAMS_arch +=	Gx64-test-dwarf-expressions Lx64-test-dwarf-expressions x64-unwind-badjmp-signal-frame
+ check_PROGRAMS_arch +=	Gx64-test-dwarf-expressions Lx64-test-dwarf-expressions x64-unwind-badjmp-signal-frame \
+			x64-test-rbp-fallback
 endif #ARCH X86_64
 endif #!ARCH_PPC64
 endif #!ARCH_IA64
@@ -116,6 +117,7 @@ endif
 			Gtest-trace Ltest-trace				 \
 			Gtest-get_proc_name \
 			test-async-sig test-flush-cache test-init-remote \
+			test-dwarf-leb128 \
 			test-iterate-phdr-reentry			 \
 			test-iterate-phdr-cache-null			 \
 			test-mem test-reg-state Ltest-varargs		 \
@@ -129,11 +131,11 @@ endif
 # conservative checks are enabled, so the test can only pass there in that
 # configuration.  Every other arch validates unconditionally.
 if CONSERVATIVE_CHECKS
- check_PROGRAMS_cdep += Ltest-mem-validate
+ check_PROGRAMS_cdep += Ltest-mem-validate Ltest-mem-validate-fd-leak
 else #CONSERVATIVE_CHECKS
 if !ARCH_X86_64
 if !ARCH_S390X
- check_PROGRAMS_cdep += Ltest-mem-validate
+ check_PROGRAMS_cdep += Ltest-mem-validate Ltest-mem-validate-fd-leak
 endif
 endif
 endif
@@ -155,12 +157,18 @@ if BUILD_SETJMP
  check_PROGRAMS_cdep += test-setjmp
 endif
 
+if USE_DWARF
+ check_PROGRAMS_cdep += test-dwarf-encoded-pointer
+endif
+
 if USE_ELF32
- check_PROGRAMS_cdep += test-elf32-gnu-hash
+ check_PROGRAMS_cdep += test-elf32-gnu-hash test-elf32-find-section
+ check_PROGRAMS_cdep += test-elf32-dynamic-symtab
 endif
 
 if USE_ELF64
- check_PROGRAMS_cdep += test-elf64-gnu-hash
+ check_PROGRAMS_cdep += test-elf64-gnu-hash test-elf64-find-section
+ check_PROGRAMS_cdep += test-elf64-dynamic-symtab
 endif
 
 # run-debuglink needs objcopy and strip to build a separate debug file; it
@@ -293,6 +301,9 @@ Lx64_test_dwarf_expressions_SOURCES =  Lx64-test-dwarf-expressions.c \
   x64-test-dwarf-expressions.S
 Gx64_test_dwarf_expressions_CFLAGS = $(UNW_CET_CFLAGS)
 Lx64_test_dwarf_expressions_CFLAGS = $(UNW_CET_CFLAGS)
+x64_test_rbp_fallback_CFLAGS = $(AM_CFLAGS) -DUNW_LOCAL_ONLY
+x64_test_rbp_fallback_SOURCES = x64-test-rbp-fallback.c \
+                                x64-test-rbp-fallback-asm.S
 
 Garm_test_debug_frame_bt_SOURCES = Garm-test-debug-frame-bt.c ident.c
 Larm_test_debug_frame_bt_SOURCES = Larm-test-debug-frame-bt.c ident.c
@@ -340,6 +351,10 @@ Ltest_mem_validate_SOURCES = Ltest-mem-validate.c
 Gtest_get_proc_name_SOURCES = Gtest-get_proc_name.c
 test_elf32_gnu_hash_SOURCES = test-elf32-gnu-hash.c
 test_elf64_gnu_hash_SOURCES = test-elf64-gnu-hash.c
+test_elf32_find_section_SOURCES = test-elf32-find-section.c
+test_elf64_find_section_SOURCES = test-elf64-find-section.c
+test_elf32_dynamic_symtab_SOURCES = test-elf32-dynamic-symtab.c
+test_elf64_dynamic_symtab_SOURCES = test-elf64-dynamic-symtab.c
 test_debuglink_SOURCES = test-debuglink.c
 
 LIBUNWIND = $(top_builddir)/src/libunwind-$(arch).la
@@ -385,11 +400,18 @@ Ltest_init_local_signal_LDADD = $(LIBUNWIND) $(LIBUNWIND_local)
 Gtest_bt_LDADD = $(LIBUNWIND) $(LIBUNWIND_local)
 Gtest_concurrent_LDADD = $(LIBUNWIND) $(LIBUNWIND_local) $(PTHREADS_LIB)
 x64_unwind_badjmp_signal_frame_LDADD = $(LIBUNWIND) $(LIBUNWIND_local)
+x64_test_rbp_fallback_LDADD = $(LIBUNWIND_local)
 Gtest_dyn1_LDADD = $(LIBUNWIND) $(LIBUNWIND_local)
 Gtest_exc_LDADD = $(LIBUNWIND) $(LIBUNWIND_local)
 Gtest_get_proc_name_LDADD = $(LIBUNWIND) $(LIBUNWIND_local)
+test_dwarf_leb128_LDADD = $(LIBUNWIND_local)
 test_elf32_gnu_hash_LDADD = $(LIBUNWIND_internal)
 test_elf64_gnu_hash_LDADD = $(LIBUNWIND_internal)
+test_elf32_find_section_LDADD = $(LIBUNWIND_internal)
+test_elf64_find_section_LDADD = $(LIBUNWIND_internal)
+test_elf32_dynamic_symtab_LDADD = $(LIBUNWIND_internal)
+test_elf64_dynamic_symtab_LDADD = $(LIBUNWIND_internal)
+test_dwarf_encoded_pointer_LDADD = $(LIBUNWIND_internal)
 Gtest_init_LDADD = $(LIBUNWIND) $(LIBUNWIND_local)
 Gtest_resume_sig_LDADD = $(LIBUNWIND) $(LIBUNWIND_local)
 Gtest_resume_sig_rt_LDADD = $(LIBUNWIND) $(LIBUNWIND_local)
@@ -413,6 +435,7 @@ Lperf_simple_LDADD = $(LIBUNWIND_local)
 Ltest_trace_LDADD = $(LIBUNWIND_local)
 Lperf_trace_LDADD = $(LIBUNWIND_local)
 Ltest_mem_validate_LDADD = $(LIBUNWIND) $(LIBUNWIND_local)
+Ltest_mem_validate_fd_leak_LDADD = $(LIBUNWIND_local) $(PTHREADS_LIB)
 
 test_setjmp_LDADD = $(LIBUNWIND_setjmp)
 ia64_test_setjmp_LDADD = $(LIBUNWIND_setjmp)
