@@ -2,7 +2,7 @@ project(
     'libunwind',
     'c',
     'cpp',
-    version: '1.11-dev',
+    version: '1.10.0-rc2',
     meson_version: '>=0.61.0',
     default_options: ['b_ndebug=if-release', 'c_std=c11', 'cpp_std=c++11'],
 )
@@ -120,10 +120,22 @@ if cc.has_type('elf_fpregset_t', prefix: '#include <sys/procfs.h>')
 endif
 
 # Function checks
+if host_machine.system() == 'qnx'
+  system_args = ['-D_QNX_SOURCE']
+else
+  system_args = ['-D_GNU_SOURCE']
+endif
+
 if cc.has_function(
     'dl_iterate_phdr',
-    args: '-D_GNU_SOURCE',
-    prefix: '#include <link.h>',
+    args: system_args,
+    prefix: '''
+        #ifdef HAVE_LINK_H
+        # include <link.h>
+        #elif HAVE_SYS_LINK_H
+        # include <sys/link.h'
+        #endif
+    ''',
 )
     cfg.set('HAVE_DL_ITERATE_PHDR', 1)
 endif
@@ -149,20 +161,16 @@ endif
 if cc.has_function('mincore', prefix: '#include <sys/mman.h>')
     cfg.set('HAVE_MINCORE', 1)
 endif
-if cc.has_function('pipe2', prefix: '#include <unistd.h>')
+if cc.has_function('pipe2', args: system_args, prefix: '#include <unistd.h>')
     cfg.set('HAVE_PIPE2', 1)
 endif
-if cc.has_function('sigaltstack', prefix: '#include <signal.h>')
+if cc.has_function('sigaltstack', args:system_args, prefix: '#include <signal.h>')
     cfg.set('HAVE_SIGALTSTACK', 1)
 endif
-if cc.has_function('execvpe', prefix: '#include <unistd.h>')
+if cc.has_function('execvpe', args: system_args, prefix: '#include <unistd.h>')
     cfg.set('HAVE_EXECVPE', 1)
 endif
-if cc.has_function(
-    'process_vm_readv',
-    args: '-D_GNU_SOURCE',
-    prefix: '#include <sys/uio.h>',
-)
+if cc.has_function('process_vm_readv', args: system_args, prefix: '#include <sys/uio.h>')
     cfg.set('HAVE_PROCESS_VM_READV', 1)
 endif
 
@@ -181,8 +189,10 @@ if cc.compiles(
 endif
 
 # Enable non-standard C functions
-if target_machine.system() in ['linux', 'hpux', 'freebsd', 'qnx']
+if target_machine.system() in ['linux', 'hpux', 'freebsd']
     add_project_arguments('-D_GNU_SOURCE', language: ['c', 'cpp'])
+elif target_machine.system() in ['linux', 'hpux', 'freebsd', 'qnx']
+    add_project_arguments('-D_QNX_SOURCE', language: ['c', 'cpp'])
 elif target_machine.system() == 'sunos'
     add_project_arguments('-D__EXTENSIONS__', language: 'c')
 endif
@@ -243,7 +253,7 @@ endif
 
 # Ensure getcontext is available in all cases (i.e. as if it came from libc)
 if not cc.has_function('getcontext')
-    libc_deps += dependency('libucontext', required: not unw_remote_only)
+    libc_deps += dependency('libucontext', required: false)
 endif
 
 # Determine whether to build libunwind-coredump
