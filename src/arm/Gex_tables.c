@@ -68,7 +68,7 @@ prel31_to_addr (unw_addr_space_t as, void *arg, unw_word_t prel31,
   if ((*as->acc.access_mem)(as, prel31, &offset, 0, arg) < 0)
     return -UNW_EINVAL;
 
-  offset = ((long)offset << 1) >> 1;
+  offset = (unw_word_t)((int32_t)(offset << 1) >> 1);
   *val = prel31 + offset;
 
   return 0;
@@ -146,24 +146,45 @@ arm_exidx_apply_cmd (struct arm_exbuf_data *edata, struct dwarf_cursor *c)
   return ret;
 }
 
+/* A bounded reader over the unwind instructions of one entry.  The operand
+   bytes of an instruction belong to the entry, so an instruction cut short
+   by the end of the entry must not pick up whatever follows it: the reader
+   yields zero past the end and records that it did, which lets the operand
+   decode run to completion before the entry is refused.  */
+struct arm_exidx_insn_reader
+  {
+    const uint8_t *insn;
+    const uint8_t *end;
+    int            truncated;
+  };
+
+static uint8_t
+arm_exidx_insn_read (struct arm_exidx_insn_reader *insns)
+{
+  if (insns->insn < insns->end)
+    return *insns->insn++;
+
+  insns->truncated = 1;
+  return 0;
+}
+
 /**
  * Decodes the given unwind instructions into arm_exbuf_data and calls
  * arm_exidx_apply_cmd that applies the command onto the dwarf_cursor.
  */
 HIDDEN int
-arm_exidx_decode (const uint8_t *buf, uint8_t len, struct dwarf_cursor *c)
+arm_exidx_decode (const uint8_t *buf, int len, struct dwarf_cursor *c)
 {
-#define READ_OP() *buf++
   assert(buf != NULL);
   assert(len > 0);
 
-  const uint8_t *end = buf + len;
+  struct arm_exidx_insn_reader insns = { buf, buf + len, 0 };
   int ret;
   struct arm_exbuf_data edata;
 
-  while (buf < end)
+  while (insns.insn < insns.end)
     {
-      uint8_t op = READ_OP ();
+      uint8_t op = arm_exidx_insn_read (&insns);
       if ((op & 0xc0) == 0x00)
         {
           edata.cmd = ARM_EXIDX_CMD_DATA_POP;
@@ -176,7 +197,7 @@ arm_exidx_decode (const uint8_t *buf, uint8_t len, struct dwarf_cursor *c)
         }
       else if ((op & 0xf0) == 0x80)
         {
-          uint8_t op2 = READ_OP ();
+          uint8_t op2 = arm_exidx_insn_read (&insns);
           if (op == 0x80 && op2 == 0x00)
             edata.cmd = ARM_EXIDX_CMD_REFUSED;
           else
@@ -208,11 +229,11 @@ arm_exidx_decode (const uint8_t *buf, uint8_t len, struct dwarf_cursor *c)
       else if (op == ARM_EXTBL_OP_FINISH)
         {
           edata.cmd = ARM_EXIDX_CMD_FINISH;
-          buf = end;
+          insns.insn = insns.end;
         }
       else if (op == 0xb1)
         {
-          uint8_t op2 = READ_OP ();
+          uint8_t op2 = arm_exidx_insn_read (&insns);
           if (op2 == 0 || (op2 & 0xf0))
             edata.cmd = ARM_EXIDX_CMD_RESERVED;
           else
@@ -227,8 +248,9 @@ arm_exidx_decode (const uint8_t *buf, uint8_t len, struct dwarf_cursor *c)
           uint8_t byte, shift = 0;
           do
             {
-              byte = READ_OP ();
-              offset |= (byte & 0x7f) << shift;
+              byte = arm_exidx_insn_read (&insns);
+              if (shift < 32)
+                offset |= (uint32_t) (byte & 0x7f) << shift;
               shift += 7;
             }
           while (byte & 0x80);
@@ -238,7 +260,7 @@ arm_exidx_decode (const uint8_t *buf, uint8_t len, struct dwarf_cursor *c)
       else if (op == 0xb3 || op == 0xc8 || op == 0xc9)
         {
           edata.cmd = ARM_EXIDX_CMD_VFP_POP;
-          edata.data = READ_OP ();
+          edata.data = arm_exidx_insn_read (&insns);
           if (op == 0xc8)
             edata.data |= ARM_EXIDX_VFP_SHIFT_16;
           if (op != 0xb3)
@@ -259,11 +281,11 @@ arm_exidx_decode (const uint8_t *buf, uint8_t len, struct dwarf_cursor *c)
       else if (op == 0xc6)
         {
           edata.cmd = ARM_EXIDX_CMD_WREG_POP;
-          edata.data = READ_OP ();
+          edata.data = arm_exidx_insn_read (&insns);
         }
       else if (op == 0xc7)
         {
-          uint8_t op2 = READ_OP ();
+          uint8_t op2 = arm_exidx_insn_read (&insns);
           if (op2 == 0 || (op2 & 0xf0))
             edata.cmd = ARM_EXIDX_CMD_RESERVED;
           else
@@ -275,6 +297,12 @@ arm_exidx_decode (const uint8_t *buf, uint8_t len, struct dwarf_cursor *c)
       else
         edata.cmd = ARM_EXIDX_CMD_RESERVED;
 
+      if (insns.truncated)
+        {
+          Debug (1, "truncated unwind instruction\n");
+          return -UNW_EINVAL;
+        }
+
       ret = arm_exidx_apply_cmd (&edata, c);
       if (ret < 0)
         return ret;
@@ -282,16 +310,38 @@ arm_exidx_decode (const uint8_t *buf, uint8_t len, struct dwarf_cursor *c)
   return 0;
 }
 
+/* A bounded writer over the caller's instruction buffer.  The entry itself
+   says how many words of unwind instructions follow, so the buffer cannot be
+   assumed to be large enough: bytes that do not fit are dropped and recorded,
+   and the entry is then refused rather than extracted in part.  */
+struct arm_exidx_insn_writer
+  {
+    uint8_t *buf;
+    size_t   buf_len;
+    size_t   buf_index;
+    int      overflow;
+  };
+
+static void
+arm_exidx_insn_write (struct arm_exidx_insn_writer *insns, uint32_t value)
+{
+  if (insns->buf_index < insns->buf_len)
+    insns->buf[insns->buf_index++] = (uint8_t) value;
+  else
+    insns->overflow = 1;
+}
+
 /**
  * Reads the entry from the given cursor and extracts the unwind instructions
- * into buf.  Returns the number of the extracted unwind insns or 
- * -UNW_ESTOPUNWIND if the special bit pattern ARM_EXIDX_CANT_UNWIND (0x1) was
- * found.
+ * into buf, which holds buf_len bytes.  Returns the number of the extracted
+ * unwind insns, -UNW_ESTOPUNWIND if the special bit pattern
+ * ARM_EXIDX_CANT_UNWIND (0x1) was found, or -UNW_EINVAL if the entry carries
+ * more instructions than buf can hold.
  */
 HIDDEN int
-arm_exidx_extract (struct dwarf_cursor *c, uint8_t *buf)
+arm_exidx_extract (struct dwarf_cursor *c, uint8_t *buf, size_t buf_len)
 {
-  int nbuf = 0;
+  struct arm_exidx_insn_writer insns = { buf, buf_len, 0, 0 };
   unw_word_t entry = (unw_word_t) c->pi.unwind_info;
   unw_word_t addr;
   uint32_t data;
@@ -311,15 +361,15 @@ arm_exidx_extract (struct dwarf_cursor *c, uint8_t *buf)
   if (data == ARM_EXIDX_CANT_UNWIND)
     {
       Debug (2, "0x1 [can't unwind]\n");
-      nbuf = -UNW_ESTOPUNWIND;
+      return -UNW_ESTOPUNWIND;
     }
   else if (data & ARM_EXIDX_COMPACT)
     {
       Debug (2, "%p compact model %d [%8.8x]\n", (void *)addr,
              (data >> 24) & 0x7f, data);
-      buf[nbuf++] = data >> 16;
-      buf[nbuf++] = data >> 8;
-      buf[nbuf++] = data;
+      arm_exidx_insn_write (&insns, data >> 16);
+      arm_exidx_insn_write (&insns, data >> 8);
+      arm_exidx_insn_write (&insns, data);
     }
   else
     {
@@ -342,9 +392,11 @@ arm_exidx_extract (struct dwarf_cursor *c, uint8_t *buf)
               extbl_data += 4;
             }
           else
-            buf[nbuf++] = data >> 16;
-          buf[nbuf++] = data >> 8;
-          buf[nbuf++] = data;
+            {
+              arm_exidx_insn_write (&insns, data >> 16);
+            }
+          arm_exidx_insn_write (&insns, data >> 8);
+          arm_exidx_insn_write (&insns, data);
         }
       else
         {
@@ -357,30 +409,37 @@ arm_exidx_extract (struct dwarf_cursor *c, uint8_t *buf)
                                        c->as_arg) < 0)
             return -UNW_EINVAL;
           n_table_words = data >> 24;
-          buf[nbuf++] = data >> 16;
-          buf[nbuf++] = data >> 8;
-          buf[nbuf++] = data;
+          arm_exidx_insn_write (&insns, data >> 16);
+          arm_exidx_insn_write (&insns, data >> 8);
+          arm_exidx_insn_write (&insns, data);
           extbl_data += 8;
         }
-      assert (n_table_words <= 5);
       unsigned j;
-      for (j = 0; j < n_table_words; j++)
+      for (j = 0; j < n_table_words && !insns.overflow; j++)
         {
           if ((*c->as->acc.access_mem)(c->as, extbl_data, &data, 0,
                                        c->as_arg) < 0)
             return -UNW_EINVAL;
           extbl_data += 4;
-          buf[nbuf++] = data >> 24;
-          buf[nbuf++] = data >> 16;
-          buf[nbuf++] = data >> 8;
-          buf[nbuf++] = data >> 0;
+          arm_exidx_insn_write (&insns, data >> 24);
+          arm_exidx_insn_write (&insns, data >> 16);
+          arm_exidx_insn_write (&insns, data >> 8);
+          arm_exidx_insn_write (&insns, data);
         }
     }
 
-  if (nbuf > 0 && buf[nbuf - 1] != ARM_EXTBL_OP_FINISH)
-    buf[nbuf++] = ARM_EXTBL_OP_FINISH;
+  if (insns.buf_index > 0
+      && insns.buf[insns.buf_index - 1] != ARM_EXTBL_OP_FINISH)
+    arm_exidx_insn_write (&insns, ARM_EXTBL_OP_FINISH);
 
-  return nbuf;
+  if (insns.overflow)
+    {
+      Debug (1, "unwind entry needs more than %zu instruction bytes\n",
+             buf_len);
+      return -UNW_EINVAL;
+    }
+
+  return (int) insns.buf_index;
 }
 
 static int
@@ -443,6 +502,46 @@ arm_search_unwind_table (unw_addr_space_t as, unw_word_t ip,
       pi->unwind_info = (void *) entry;
       pi->format = UNW_INFO_FORMAT_ARM_EXIDX;
     }
+
+  /* Extract personality function and LSDA from the ARM exception tables.
+     For non-compact extab entries the first extab word is a prel31 offset
+     to the personality function; pr_cache.ehtp must point to that word.
+     Set pi->lsda to the extab base so _Unwind_RaiseException can assign
+     ucb->pr_cache.ehtp = pi->lsda before each personality call.
+     Compact model entries (ARM_EXIDX_COMPACT set in the extab word) have
+     inline opcodes only; compact model 2 (__aeabi_unwind_cpp_pr2) can carry
+     LSDA but is not handled here.  */
+  {
+    unw_word_t data;
+    if ((*as->acc.access_mem)(as, entry + 4, &data, 0, arg) == 0)
+      {
+        if (data == ARM_EXIDX_CANT_UNWIND)
+          {
+            /* Nothing to do.  */
+          }
+        else if (!(data & ARM_EXIDX_COMPACT))
+          {
+            /* Pointer to .ARM.extab entry.  */
+            unw_word_t extbl_data;
+            if (prel31_to_addr (as, arg, entry + 4, &extbl_data) == 0)
+              {
+                unw_word_t extbl_word0;
+                if ((*as->acc.access_mem)(as, extbl_data, &extbl_word0,
+                                          0, arg) == 0
+                    && !(extbl_word0 & ARM_EXIDX_COMPACT))
+                  {
+                    /* Non-compact: word 0 is prel31 to personality.  */
+                    unw_word_t pers;
+                    if (prel31_to_addr (as, arg, extbl_data, &pers) == 0)
+                      pi->handler = pers;
+                    /* lsda = base of extab entry (for pr_cache.ehtp).  */
+                    pi->lsda = extbl_data;
+                  }
+              }
+          }
+      }
+  }
+
   return 0;
 }
 
@@ -463,7 +562,7 @@ tdep_search_unwind_table (unw_addr_space_t as, unw_word_t ip,
 
 #ifndef UNW_REMOTE_ONLY
 /**
- * Callback to dl_iterate_phdr to find infos about the ARM exidx segment.
+ * Callback to find infos about the ARM exidx segment.
  */
 static int
 arm_phdr_cb (struct dl_phdr_info *info, size_t size, void *data)
@@ -513,12 +612,41 @@ arm_find_proc_info2 (unw_addr_space_t as, unw_word_t ip,
                      int methods)
 {
   int ret = -1;
-  intrmask_t saved_mask;
 
   Debug (14, "looking for IP=0x%lx\n", (long) ip);
 
   if (UNW_TRY_METHOD (UNW_ARM_METHOD_DWARF) && (methods & UNW_ARM_METHOD_DWARF))
     ret = dwarf_find_proc_info (as, ip, pi, need_unwind_info, arg);
+
+  /* DWARF .debug_frame tables have no personality/LSDA info.  If DWARF
+     succeeded but yielded no handler, also probe ARM exidx to pick up the
+     personality function and lsda so that C++ exception handling works.
+     This requires a second lookup of the object containing ip; the extra
+     cost is paid only by DWARF-unwound frames in binaries that also carry
+     .ARM.exidx.  */
+  if (ret >= 0 && pi->handler == 0
+      && UNW_TRY_METHOD (UNW_ARM_METHOD_EXIDX)
+      && (methods & UNW_ARM_METHOD_EXIDX))
+    {
+      struct arm_cb_data cb_data;
+      memset (&cb_data, 0, sizeof (cb_data));
+      cb_data.ip = ip;
+      cb_data.pi = pi;
+      cb_data.di.format = -1;
+      unwi_iterate_phdr_for_ip (as, ip, arm_phdr_cb, &cb_data);
+      if (cb_data.di.format != -1)
+        {
+          unw_proc_info_t exidx_pi;
+          memset (&exidx_pi, 0, sizeof (exidx_pi));
+          if (arm_search_unwind_table (as, ip, &cb_data.di, &exidx_pi,
+                                       need_unwind_info, arg) == 0
+              && exidx_pi.handler != 0)
+            {
+              pi->handler = exidx_pi.handler;
+              pi->lsda    = exidx_pi.lsda;
+            }
+        }
+    }
 
   if (ret < 0 && UNW_TRY_METHOD (UNW_ARM_METHOD_EXIDX) &&
       (methods & UNW_ARM_METHOD_EXIDX))
@@ -530,9 +658,7 @@ arm_find_proc_info2 (unw_addr_space_t as, unw_word_t ip,
       cb_data.pi = pi;
       cb_data.di.format = -1;
 
-      SIGPROCMASK (SIG_SETMASK, &unwi_full_mask, &saved_mask);
-      ret = as->iterate_phdr_function (arm_phdr_cb, &cb_data);
-      SIGPROCMASK (SIG_SETMASK, &saved_mask, NULL);
+      ret = unwi_iterate_phdr_for_ip (as, ip, arm_phdr_cb, &cb_data);
 
       if (cb_data.di.format != -1)
         ret = arm_search_unwind_table (as, ip, &cb_data.di, pi,
