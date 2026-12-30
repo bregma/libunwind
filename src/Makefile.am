@@ -389,8 +389,10 @@ libunwind_elf32_la_LIBADD  = $(LIBLZMA) $(LIBZ)
 libunwind_elf64_la_LIBADD  = $(LIBLZMA) $(LIBZ)
 libunwind_elfxx_la_LIBADD  = $(LIBLZMA) $(LIBZ)
 
-noinst_LTLIBRARIES += $(libunwind_elf_libs)
+noinst_LTLIBRARIES += $(libunwind_elf_libs) libunwind-elf-local.la
 libunwind_local_la_LIBADD += $(libunwind_elf_libs)
+
+libunwind_elf_local_la_SOURCES = unw_elf_image.c
 
 if OS_LINUX
  libunwind_la_SOURCES_os               = os-linux.c dl-iterate-phdr.c

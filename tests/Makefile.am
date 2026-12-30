@@ -173,6 +173,9 @@ if USE_ELF64
  check_PROGRAMS_cdep += test-elf64-dynamic-symtab
 endif
 
+check_PROGRAMS_cdep  += test-elf-image-map
+test_DATA = test-elf-image-target114 test-elf-image-target115
+
 # run-debuglink needs objcopy and strip to build a separate debug file; it
 # skips itself if they are not available.
 check_SCRIPTS_cdep += run-debuglink
@@ -365,6 +368,7 @@ test_elf32_find_section_SOURCES = test-elf32-find-section.c
 test_elf64_find_section_SOURCES = test-elf64-find-section.c
 test_elf32_dynamic_symtab_SOURCES = test-elf32-dynamic-symtab.c
 test_elf64_dynamic_symtab_SOURCES = test-elf64-dynamic-symtab.c
+test_elf_image_map_SOURCES = test-elf-image-map.c
 test_debuglink_SOURCES = test-debuglink.c
 
 LIBUNWIND = $(top_builddir)/src/libunwind-$(arch).la
@@ -381,6 +385,7 @@ endif
 if USE_ELFXX
 LIBUNWIND_ELF = $(top_builddir)/src/libunwind-elfxx.la
 endif
+LIBUNWIND_ELF_LOCAL = $(top_builddir)/src/libunwind-elf-local.la
 
 LIBUNWIND_setjmp = $(top_builddir)/src/libunwind-setjmp.la	\
 		   $(LIBUNWIND_ELF) $(LIBUNWIND)
@@ -423,6 +428,7 @@ test_elf32_find_section_LDADD = $(LIBUNWIND_internal)
 test_elf64_find_section_LDADD = $(LIBUNWIND_internal)
 test_elf32_dynamic_symtab_LDADD = $(LIBUNWIND_internal)
 test_elf64_dynamic_symtab_LDADD = $(LIBUNWIND_internal)
+test_elf_image_map_LDADD = $(LIBUNWIND_ELF_LOCAL)
 test_dwarf_encoded_pointer_LDADD = $(LIBUNWIND_internal)
 Gtest_init_LDADD = $(LIBUNWIND) $(LIBUNWIND_local)
 Gtest_resume_sig_LDADD = $(LIBUNWIND) $(LIBUNWIND_local)
@@ -501,6 +507,11 @@ Laarch64_test_signal_frame_LDADD = $(LIBUNWIND_local)
 Gaarch64_test_signal_frame_LDADD = $(LIBUNWIND) $(LIBUNWIND_local)
 aarch64_test_lr_fallback_LDADD = $(LIBUNWIND_local) $(PTHREADS_LIB)
 aarch64_test_vg_fallback_LDADD = $(LIBUNWIND_local)
+
+test-elf-image-target114:
+	$(AM_V_GEN)printf 'not an ELF file' >$@
+test-elf-image-target115:
+	$(AM_V_GEN)printf '\077ELF\000\000' >$@
 
 # Also copy scripts with .sh extension (for other scripts)
 # Using explicit absolute path and .PHONY to avoid VPATH issues
